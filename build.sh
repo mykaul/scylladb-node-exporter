@@ -49,9 +49,27 @@ echo "Cloning node_exporter v${VERSION} ..."
 git clone --depth 1 --branch "v${VERSION}" "$REPO" "$SRC_DIR/node_exporter"
 cd "$SRC_DIR/node_exporter"
 
-# Upstream's PROMU_VERSION ?= defers to the environment, so this bumps promu
-# from the 0.20.0 it pins to 0.21.0.
+# Fetch promu ourselves, with retries (upstream's bare `curl -s -L | tar`
+# fails the build on any download hiccup), and pin a newer version.
 export PROMU_VERSION="${PROMU_VERSION:-0.21.0}"
+PROMU_PLATFORM="$(go env GOHOSTOS)-$(go env GOHOSTARCH)"
+if [ "$(go env GOHOSTARCH)" = "arm" ]; then
+    PROMU_PLATFORM="${PROMU_PLATFORM}v$(GOARM='' go env GOARM)"
+fi
+# Build-private promu, passed to make as PROMU=, so $GOPATH/bin is untouched.
+PROMU_URL="https://github.com/prometheus/promu/releases/download/v${PROMU_VERSION}/promu-${PROMU_VERSION}.${PROMU_PLATFORM}.tar.gz"
+PROMU_BIN="$SRC_DIR/promu/promu-${PROMU_VERSION}.${PROMU_PLATFORM}/promu"
+PROMU_TARBALL="$(basename "$PROMU_URL")"
+echo "Fetching promu v${PROMU_VERSION} from ${PROMU_URL} ..."
+mkdir -p "$SRC_DIR/promu"
+for url in "$PROMU_URL" "$(dirname "$PROMU_URL")/sha256sums.txt"; do
+    curl -fsSL --retry 5 --retry-delay 2 \
+        --connect-timeout 15 --max-time 300 \
+        -o "$SRC_DIR/promu/$(basename "$url")" "$url"
+done
+# Catches corrupt or truncated downloads; the sums come from the same release.
+(cd "$SRC_DIR/promu" && awk -v f="$PROMU_TARBALL" '$2 == f' sha256sums.txt | sha256sum -c -)
+tar -xzf "$SRC_DIR/promu/$PROMU_TARBALL" -C "$SRC_DIR/promu"
 
 # Bump the golang.org/x/* supplementary modules to their latest patched
 # releases before building. A latest-Go rebuild fixes Go stdlib CVEs; bumping
@@ -80,7 +98,9 @@ case "$CERTIFIED" in
 esac
 
 echo "Building node_exporter v${VERSION} with $(go version) (GOFIPS140=${GOFIPS140})"
-make common-build
+# shortcut: drops upstream's --config $(PROMU_CONF), fine on Linux where it is promu's
+# default .promu.yml; extra words in PROMU would re-trigger make's curl rule.
+make common-build PROMU="$PROMU_BIN"
 
 cp "$SRC_DIR/node_exporter/node_exporter" "$OUTPUT_DIR/node_exporter"
 cp "$SRC_DIR/node_exporter/LICENSE" "$OUTPUT_DIR/LICENSE"

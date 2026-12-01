@@ -40,6 +40,11 @@ make all
 make clean
 ```
 
+`build.sh` downloads the pinned `promu` release (0.21.0), with retries, into
+its temporary build directory, checks it against the release's
+`sha256sums.txt`, and uses it instead of upstream's, so any promu in
+`$GOPATH/bin` is left alone. Set `PROMU_VERSION` to use a different release.
+
 ## FIPS 140-3
 
 `build.sh` sets `GOFIPS140=v1.0.0` for the build, which selects the frozen,
